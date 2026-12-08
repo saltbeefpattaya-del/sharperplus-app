@@ -1017,7 +1017,7 @@
         del.onclick = function () {
           notice('DELETE LINE', ['Delete ' + line[0] + ' (' + (num(line[1]) > 0 ? SP.money(num(line[1])) : 'no price') + ')?'],
                  ['DELETE', 'CANCEL']).then(function (a) {
-            if (a !== 0) return; hist.splice(i, 1); save(); draw();
+            if (a !== 0) return; hist.splice(i, 1); data.history_master = (function (d) { return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19); })(new Date()); save(); draw();
           });
         };
         row.appendChild(del); list.appendChild(row);
@@ -3259,6 +3259,35 @@
   // Like push mail: nothing moves until the chef presses SEND. The recipes wait on
   // sharperplus.com under the key until the computer presses GET MY PHONE RECIPES.
   var SYNC_URL = 'https://sharperplus.com/wp-json/sharperplus/v1/sync';
+  // PIECE 177: MASTER - the device marked master wins, so deleted or respelt lines do not come back
+  var HISTORY_MASTER = '~MASTER~';
+  function masterStamp(lines) {
+    var best = '';
+    (lines || []).forEach(function (l) { if (Array.isArray(l) && String(l[0]).trim() === HISTORY_MASTER && String(l[4]) > best) best = String(l[4]); });
+    return best;
+  }
+  function noMaster(lines) { return (lines || []).filter(function (l) { return Array.isArray(l) && String(l[0]).trim() !== HISTORY_MASTER; }); }
+  function historyWithMaster(history) {
+    var lines = noMaster(history), st = data.history_master || '';
+    return st ? [[HISTORY_MASTER, '', '', '', st, '']].concat(lines) : lines;
+  }
+  function mergeHistoryMaster(mine, theirs) {
+    var mySt = String(data.history_master || ''), theirSt = masterStamp(theirs);
+    mine = noMaster(mine); theirs = noMaster(theirs);
+    var day, extra;
+    if (theirSt > mySt) {
+      day = theirSt.slice(0, 10);
+      extra = mine.filter(function (l) { return String(l[4]).slice(0, 10) >= day; });
+      data.history_master = theirSt;
+      return mergeHistory(theirs, extra);
+    }
+    if (mySt > theirSt) {
+      day = mySt.slice(0, 10);
+      extra = theirs.filter(function (l) { return String(l[4]).slice(0, 10) >= day; });
+      return mergeHistory(mine, extra);
+    }
+    return mergeHistory(mine, theirs);
+  }
   function mergeHistory(mine, theirs) {     // the other device's prices, each change kept once, newest first
     var seen = {}, out = [];
     (mine || []).concat((theirs || []).filter(Array.isArray)).forEach(function (l) {
@@ -3526,7 +3555,7 @@
   function sendNow(list, said, after, everything) {
     if (said) said.textContent = 'Sending...'; else say('Sending...');
     var notes = (data.settings.deleted_out || []).slice();
-    syncCall('send', list.concat(notes), data.ingredient_history, everything).then(function (d) {
+    syncCall('send', list.concat(notes), historyWithMaster(data.ingredient_history), everything).then(function (d) {
       if (said) said.textContent = '';
       if (!d || !d.ok) { notice('SEND TO MY COMPUTER', [syncWhy(d)], ['OK']); return; }
       if (notes.length) data.settings.deleted_out = [];
@@ -3546,7 +3575,7 @@
     syncCall('get').then(function (d) {
       if (!d || !d.ok) { said.textContent = syncWhy(d); return; }
       said.textContent = '';
-      if (d.history && d.history.length) { data.ingredient_history = mergeHistory(data.ingredient_history, d.history); save(); }
+      if (d.history && d.history.length) { data.ingredient_history = mergeHistoryMaster(data.ingredient_history, d.history); save(); }
       var come = (d.recipes || []).filter(function (r) { return r && (r.recipe_name || '').trim(); });
       var gone = come.filter(function (r) { return r.deleted; });     // deleted on the computer
       come = come.filter(function (r) { return !r.deleted; });
