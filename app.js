@@ -1017,7 +1017,7 @@
         del.onclick = function () {
           notice('DELETE LINE', ['Delete ' + line[0] + ' (' + (num(line[1]) > 0 ? SP.money(num(line[1])) : 'no price') + ')?'],
                  ['DELETE', 'CANCEL']).then(function (a) {
-            if (a !== 0) return; hist.splice(i, 1); data.history_master = (function (d) { return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19); })(new Date()); save(); draw();
+            if (a !== 0) return; hist.splice(i, 1); save(); draw();
           });
         };
         row.appendChild(del); list.appendChild(row);
@@ -3259,35 +3259,6 @@
   // Like push mail: nothing moves until the chef presses SEND. The recipes wait on
   // sharperplus.com under the key until the computer presses GET MY PHONE RECIPES.
   var SYNC_URL = 'https://sharperplus.com/wp-json/sharperplus/v1/sync';
-  // PIECE 177: MASTER - the device marked master wins, so deleted or respelt lines do not come back
-  var HISTORY_MASTER = '~MASTER~';
-  function masterStamp(lines) {
-    var best = '';
-    (lines || []).forEach(function (l) { if (Array.isArray(l) && String(l[0]).trim() === HISTORY_MASTER && String(l[4]) > best) best = String(l[4]); });
-    return best;
-  }
-  function noMaster(lines) { return (lines || []).filter(function (l) { return Array.isArray(l) && String(l[0]).trim() !== HISTORY_MASTER; }); }
-  function historyWithMaster(history) {
-    var lines = noMaster(history), st = data.history_master || '';
-    return st ? [[HISTORY_MASTER, '', '', '', st, '']].concat(lines) : lines;
-  }
-  function mergeHistoryMaster(mine, theirs) {
-    var mySt = String(data.history_master || ''), theirSt = masterStamp(theirs);
-    mine = noMaster(mine); theirs = noMaster(theirs);
-    var day, extra;
-    if (theirSt > mySt) {
-      day = theirSt.slice(0, 10);
-      extra = mine.filter(function (l) { return String(l[4]).slice(0, 10) >= day; });
-      data.history_master = theirSt;
-      return mergeHistory(theirs, extra);
-    }
-    if (mySt > theirSt) {
-      day = mySt.slice(0, 10);
-      extra = theirs.filter(function (l) { return String(l[4]).slice(0, 10) >= day; });
-      return mergeHistory(mine, extra);
-    }
-    return mergeHistory(mine, theirs);
-  }
   function mergeHistory(mine, theirs) {     // the other device's prices, each change kept once, newest first
     var seen = {}, out = [];
     (mine || []).concat((theirs || []).filter(Array.isArray)).forEach(function (l) {
@@ -3555,10 +3526,11 @@
   function sendNow(list, said, after, everything) {
     if (said) said.textContent = 'Sending...'; else say('Sending...');
     var notes = (data.settings.deleted_out || []).slice();
-    syncCall('send', list.concat(notes), historyWithMaster(data.ingredient_history), everything).then(function (d) {
+    if (everything) notes.push(fullNote());       // PIECE 178: this is ALL my latest data
+    syncCall('send', list.concat(notes), data.ingredient_history, everything).then(function (d) {
       if (said) said.textContent = '';
       if (!d || !d.ok) { notice('SEND TO MY COMPUTER', [syncWhy(d)], ['OK']); return; }
-      if (notes.length) data.settings.deleted_out = [];
+      data.settings.deleted_out = [];
       var when = new Date().toLocaleDateString();
       data.settings.sync_marks = data.settings.sync_marks || {};
       list.forEach(function (r) { data.settings.sync_marks[r.recipe_name.trim().toUpperCase()] = when; logSync(r, 'SENT TO COMPUTER'); });
@@ -3569,13 +3541,48 @@
       if (after) after();
     }).catch(function () { if (said) said.textContent = ''; notice('SEND TO MY COMPUTER', [syncWhy(null)], ['OK']); });
   }
+  // PIECE 178: SEND ALL carries ALL the latest data; the other device asks YES / NO to replace
+  var FULL_NOTE = '~SP FULL DATA~';
+  function fullNote() {
+    var d = new Date(), p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return { uid: '~sp_full~', recipe_name: FULL_NOTE, deleted: true, sp_full: 1, from: 'PHONE',
+             when: p(d.getDate()) + '/' + p(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()),
+             cons_book: data.cons_book_pc || {} };
+  }
+  function takeFull(d, full, done) {
+    var come = (d.recipes || []).filter(function (r) { return r && !r.sp_full && !r.deleted && (r.recipe_name || '').trim(); });
+    come.sort(function (a, b) { return (Number(a.pos) || 0) - (Number(b.pos) || 0); });
+    notice('YOUR LATEST DATA', ['FROM: ' + (full.from || ''), 'SENT: ' + (full.when || ''), come.length + ' RECIPES', '',
+      'UPDATE THIS PHONE WITH IT?', 'EVERYTHING ON THIS PHONE WILL BE REPLACED.'], ['YES', 'NO']).then(function (a) {
+      if (a !== 0) return;
+      data.recipes = come.map(function (r) {
+        var next = Object.assign(SP.blankRecipe(), r);
+        next.costs = Object.assign(SP.recipeCosts(), next.costs || {});
+        return next;
+      });
+      if (!data.recipes.length) data.recipes.push(SP.blankRecipe());
+      ensureUids(data.recipes);
+      data.current = 0;
+      data.ingredient_history = (d.history || []).filter(Array.isArray).map(function (l) {
+        return l.concat(['', '', '', '', '', '']).slice(0, 6).map(String);
+      }).filter(function (l) { return l[0].trim(); });
+      if (full.cons_book && typeof full.cons_book === 'object') data.cons_book_pc = full.cons_book;
+      data.settings.deleted_out = [];
+      data.settings.sync_got = new Date().toLocaleString();
+      save(); redrawOpen();
+      notice('YOUR LATEST DATA', ['THIS PHONE IS NOW UP TO DATE.'], ['OK']);
+      if (done) done();
+    });
+  }
   function syncGet(said, done) {
     if (syncTrial()) return;
     said.textContent = 'Getting...';
     syncCall('get').then(function (d) {
       if (!d || !d.ok) { said.textContent = syncWhy(d); return; }
       said.textContent = '';
-      if (d.history && d.history.length) { data.ingredient_history = mergeHistoryMaster(data.ingredient_history, d.history); save(); }
+      var full = (d.recipes || []).filter(function (r) { return r && r.sp_full; })[0];
+      if (full) { takeFull(d, full, done); return; }
+      if (d.history && d.history.length) { data.ingredient_history = mergeHistory(data.ingredient_history, d.history); save(); }
       var come = (d.recipes || []).filter(function (r) { return r && (r.recipe_name || '').trim(); });
       var gone = come.filter(function (r) { return r.deleted; });     // deleted on the computer
       come = come.filter(function (r) { return !r.deleted; });
